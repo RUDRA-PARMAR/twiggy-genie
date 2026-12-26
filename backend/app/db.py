@@ -16,6 +16,8 @@ def _build_engine():
     if url.startswith("sqlite"):
         connect_args = {"check_same_thread": False}
     else:
+        # Disable psycopg3 client-side prepared statements for PgBouncer / Neon pooled connections.
+        connect_args = {"prepare_threshold": None}
         engine_kwargs.update({"pool_size": 5, "max_overflow": 10, "pool_recycle": 300})
 
     eng = create_engine(url, connect_args=connect_args, **engine_kwargs)

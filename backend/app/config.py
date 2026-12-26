@@ -33,6 +33,22 @@ class Settings(BaseSettings):
         import os
 
         url = self.database_url.strip()
+        # Support Vercel Marketplace prefixed Postgres env vars (e.g., *_DATABASE_URL / *_POSTGRES_URL).
+        if url.startswith("sqlite:///./") and not os.environ.get("DATABASE_URL"):
+            candidate = os.environ.get("POSTGRES_URL") or os.environ.get("DATABASE_URL_UNPOOLED")
+            if not candidate:
+                for key, val in sorted(os.environ.items()):
+                    if key.endswith("_DATABASE_URL") and val.strip():
+                        candidate = val.strip()
+                        break
+            if not candidate:
+                for key, val in sorted(os.environ.items()):
+                    if key.endswith("_POSTGRES_URL") and val.strip():
+                        candidate = val.strip()
+                        break
+            if candidate:
+                url = candidate.strip()
+
         if url.startswith("postgres://"):
             return url.replace("postgres://", "postgresql+psycopg://", 1)
         if url.startswith("postgresql://") and "+psycopg" not in url and "+asyncpg" not in url:
