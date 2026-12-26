@@ -181,9 +181,9 @@ Pricing note: `gemini-3.5-flash-lite` global tier rates (`$0.30/1M` input tokens
 
 ## Deployment Notes
 
-1. **Database**: Create a free **Neon** or **Supabase** Postgres database and copy its connection string (`sslmode=require`).
-2. **Backend**: Deploy `backend/Dockerfile` to **Render**, **Railway**, or **Cloud Run** (from the repo root build context so `data/` is copied). Set `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API_KEY`, `CORS_ORIGINS`.
-3. **Frontend**: Deploy `frontend/` to **Vercel** and set `BACKEND_URL` to your deployed FastAPI URL. Because Next.js proxies `/api/*` and `/mcp` via streaming Node.js route handlers, the single Vercel URL works for both the web app and automated MCP evaluation.
+- **Repository**: https://github.com/RUDRA-PARMAR/twiggy-genie
+- **Option A — Single-project Vercel Services (`vercel.json`, Beta)**: Deploy both the Next.js frontend and FastAPI `/api/*` + `/mcp` backend on one Vercel project with **Neon / Supabase Postgres** connected via `DATABASE_URL` (auto-normalized from `postgresql://` to `postgresql+psycopg://`).
+- **Option B — Render/Railway Backend + Vercel Frontend**: Deploy `backend/Dockerfile` via `render.yaml`, then deploy `frontend/` to Vercel with `BACKEND_URL` pointing at the FastAPI service. Because Next.js proxies `/api/*` and `/mcp` via streaming Node.js route handlers, the single Vercel URL works for both the web app and automated MCP evaluation.
 
 ---
 
