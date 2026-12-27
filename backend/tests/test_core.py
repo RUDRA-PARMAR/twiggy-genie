@@ -499,3 +499,42 @@ def test_eval_token_flexible_inputs(client):
     assert body["allergens"] == []
     assert body["budget"] == 0
     assert body["token"]
+
+
+def test_place_order_failure_truth_guard_and_pending_conf_filter(client):
+    from app.agent.genie import _build_place_order_failure_reply, _get_latest_pending_confirmation
+
+    msg_same_turn = _build_place_order_failure_reply(
+        {"ok": False, "error_code": "CONFIRMATION_REQUIRES_USER_TURN", "total": 136},
+        {
+            "ok": True,
+            "restaurant_name": "Chaat Corner 45",
+            "total": 136,
+            "estimated_eta_minutes": 21,
+            "delivery_address": "Delhi",
+            "confirmation_id": "conf_test123",
+            "requires_high_value_confirm": False,
+        },
+    )
+    assert "not** been placed" in msg_same_turn
+    assert "conf_test123" in msg_same_turn
+    assert "yes" in msg_same_turn.lower()
+
+    msg_hv = _build_place_order_failure_reply(
+        {"ok": False, "error_code": "HIGH_VALUE_CONFIRMATION_REQUIRED", "total": 3430, "high_value_threshold": 2000},
+        None,
+    )
+    assert "not** been placed" in msg_hv
+    assert "3430" in msg_hv
+
+    # Pending confirmation lookup must skip stale cart_hash and return valid matching confirmation.
+    _, data = _eval_headers(client, diet="veg", allergens=[], city="Bengaluru")
+    with SessionLocal() as db:
+        user = db.get(User, data["user_id"])
+        commerce.add_to_cart(db, user, "D0001", 1)
+        prev = commerce.preview_order(db, user, turn_id="turn_1")
+        cart_ok = commerce.view_cart(db, user)
+        assert _get_latest_pending_confirmation(db, user.id, cart_ok).id == prev.confirmation_id
+        commerce.add_to_cart(db, user, "D0001", quantity=1, set_quantity=2)
+        cart_changed = commerce.view_cart(db, user)
+        assert _get_latest_pending_confirmation(db, user.id, cart_changed) is None

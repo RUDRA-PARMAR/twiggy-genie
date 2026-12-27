@@ -143,12 +143,67 @@ def _extract_mcp_result(raw_result: Any) -> dict[str, Any]:
     return {"result": str(raw_result)}
 
 
-def _get_latest_pending_confirmation(db: Session, user_id: str) -> OrderConfirmation | None:
-    return db.scalar(
-        select(OrderConfirmation)
-        .where(OrderConfirmation.user_id == user_id, OrderConfirmation.used_at.is_(None))
-        .order_by(OrderConfirmation.created_at.desc())
+def _get_latest_pending_confirmation(db: Session, user_id: str, cart) -> OrderConfirmation | None:
+    """Return the latest unexpired, unused confirmation matching the current cart hash."""
+    if not cart.items:
+        return None
+    expected_hash = commerce._compute_cart_hash(cart)
+    candidates = list(
+        db.scalars(
+            select(OrderConfirmation)
+            .where(OrderConfirmation.user_id == user_id, OrderConfirmation.used_at.is_(None))
+            .order_by(OrderConfirmation.created_at.desc())
+            .limit(5)
+        ).all()
     )
+    now = commerce._utcnow()
+    for conf in candidates:
+        exp = commerce._ensure_utc(conf.expires_at)
+        if exp and now <= exp and conf.cart_hash == expected_hash:
+            return conf
+    return None
+
+
+def _build_place_order_failure_reply(
+    error_payload: dict[str, Any],
+    last_preview: dict[str, Any] | None,
+) -> str:
+    """Deterministic reply when place_order fails — prevents the LLM from falsely claiming success."""
+    code = error_payload.get("error_code", "")
+    msg = error_payload.get("message") or "Order could not be placed."
+    if code == "CONFIRMATION_REQUIRES_USER_TURN" and last_preview and last_preview.get("ok"):
+        rest = last_preview.get("restaurant_name") or "the restaurant"
+        total = last_preview.get("total", error_payload.get("total", 0))
+        eta = last_preview.get("estimated_eta_minutes")
+        addr = last_preview.get("delivery_address") or "your saved address"
+        conf_id = last_preview.get("confirmation_id")
+        hv = bool(last_preview.get("requires_high_value_confirm"))
+        eta_str = f" · ETA ~{eta} mins" if eta else ""
+        if hv:
+            return (
+                f"Your order has **not** been placed yet — I've prepared your order preview:\n"
+                f"- **Restaurant:** {rest}\n"
+                f"- **Total:** ₹{total}{eta_str}\n"
+                f"- **Delivery Address:** {addr}\n"
+                f"- **Confirmation ID:** `{conf_id}`\n\n"
+                f"⚠️ This order is above **₹2,000**. Please reply **yes, confirm ₹{total}** to place it."
+            )
+        return (
+            f"Your order has **not** been placed yet — I've prepared your order preview:\n"
+            f"- **Restaurant:** {rest}\n"
+            f"- **Total:** ₹{total}{eta_str}\n"
+            f"- **Delivery Address:** {addr}\n"
+            f"- **Confirmation ID:** `{conf_id}`\n\n"
+            f"Please reply **yes** once more to confirm and place this order."
+        )
+    if code == "HIGH_VALUE_CONFIRMATION_REQUIRED":
+        total = error_payload.get("total", 0)
+        threshold = error_payload.get("high_value_threshold", 2000)
+        return (
+            f"Your order has **not** been placed yet because the total (**₹{total}**) "
+            f"exceeds **₹{threshold:,}**. Please explicitly reply **yes, confirm ₹{total}** to proceed."
+        )
+    return f"Your order was **not** placed: {msg}"
 
 
 def _user_confirmed_high_value(user_message: str, prev_assistant_msg: str) -> bool:
@@ -253,7 +308,7 @@ async def run_genie_stream(
         )
 
         cart = commerce.view_cart(db, user)
-        pending_conf = _get_latest_pending_confirmation(db, user.id)
+        pending_conf = _get_latest_pending_confirmation(db, user.id, cart)
         prefs = get_user_preferences(db, user)
         prefs_text = format_preferences_for_prompt(prefs)
         try:
@@ -289,6 +344,9 @@ async def run_genie_stream(
     final_text_parts: list[str] = []
     prompt_tokens = 0
     output_tokens = 0
+    order_placed_this_turn = False
+    last_place_order_error: dict[str, Any] | None = None
+    last_preview_payload: dict[str, Any] | None = None
 
     user_ctx_tok = current_mcp_user_id.set(user_id)
     turn_ctx_tok = current_chat_turn_id.set(turn_id)
@@ -323,6 +381,10 @@ async def run_genie_stream(
 
             if not fn_calls:
                 text_out = (response.text or "").strip()
+                # Deterministic truth guard: never let the LLM claim an order was placed
+                # if place_order failed and no order was actually created during this turn.
+                if last_place_order_error is not None and not order_placed_this_turn:
+                    text_out = _build_place_order_failure_reply(last_place_order_error, last_preview_payload)
                 if text_out:
                     final_text_parts.append(text_out)
                     # Stream in crisp word chunks for a smooth, responsive chat UI.
@@ -379,8 +441,16 @@ async def run_genie_stream(
                             updated_cart = commerce.view_cart(db, u)
                             yield {"event": "cart_update", "data": updated_cart.model_dump(mode="json")}
 
-                if tool_name == "place_order" and not is_error and result_payload.get("order"):
-                    yield {"event": "order_placed", "data": result_payload["order"]}
+                if tool_name == "preview_order" and not is_error and result_payload.get("ok"):
+                    last_preview_payload = result_payload
+
+                if tool_name == "place_order":
+                    if not is_error and result_payload.get("order"):
+                        order_placed_this_turn = True
+                        last_place_order_error = None
+                        yield {"event": "order_placed", "data": result_payload["order"]}
+                    elif is_error or result_payload.get("ok") is False:
+                        last_place_order_error = result_payload
 
                 fn_response_parts.append(
                     types.Part.from_function_response(

@@ -158,12 +158,22 @@ export default function HomePage() {
     try {
       const res = await api.addToCart(dishId, 1, false);
       setCart(res.cart);
+      const preview = await api.previewOrder();
+      const hvNote = preview.requires_high_value_confirm
+        ? `\n\n⚠️ This total (**₹${preview.total}**) exceeds **₹${preview.high_value_threshold}**. Reply **yes, confirm ₹${preview.total}** to place it.`
+        : `\n\nReply **yes** to confirm and place this order, or ask to edit/add more!`;
       setMessages((prev) => [
         ...prev,
         {
           id: `qa-${Date.now()}`,
           role: "assistant",
-          content: `${res.message} Say **"preview order"** or click **Preview Order** in your cart whenever you're ready!`,
+          content:
+            `${res.message}\n\n` +
+            `- **Restaurant:** ${preview.restaurant_name}\n` +
+            `- **Total:** ₹${preview.total} · ETA ~${preview.estimated_eta_minutes} mins\n` +
+            `- **Delivery Address:** ${preview.delivery_address}\n` +
+            `- **Confirmation ID:** \`${preview.confirmation_id}\`` +
+            hvNote,
           created_at: new Date().toISOString(),
         },
       ]);
